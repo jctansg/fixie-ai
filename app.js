@@ -89,17 +89,49 @@ const S = {
 /* ------------------------------------------------------------------ *
  * Helpers
  * ------------------------------------------------------------------ */
+/**
+ * Query one element under document (or an optional root).
+ * * @param {string} sel - CSS selector
+ * * @param {ParentNode} [root] - scope element; defaults to document
+ * * @returns {Element|null} first match or null
+ */
 const $ = (sel, root) => (root || document).querySelector(sel);
+/**
+ * Query all matching elements under document (or an optional root).
+ * * @param {string} sel - CSS selector
+ * * @param {ParentNode} [root] - scope element; defaults to document
+ * * @returns {Element[]} array of matches (empty when none)
+ */
 const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+/**
+ * HTML-escape a value for safe interpolation into markup.
+ * * @param {*} s - value to escape (null/undefined become empty string)
+ * * @returns {string} escaped HTML-safe string
+ */
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => (
   { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]
 ));
+/**
+ * Generate a short unique id for messages and turns.
+ * * @returns {string} ~10-char base36 id
+ */
 const uid = () => Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
 
+/**
+ * Find the DOMAINS record for the currently selected domain.
+ * * Falls back to the first domain if S.domain is stale.
+ * * @returns {object} DOMAINS entry (id, name, hint, safety, sample, icon)
+ */
 function domain(){
   return DOMAINS.find(d => d.id === S.domain) || DOMAINS[0];
 }
 
+/**
+ * Persist cfg, theme, domain, draft and messages to localStorage.
+ * * Side effect: writes LS_KEY. Photos fill the quota fast, so on quota
+ * * errors it retries with image data stripped from older messages,
+ * * then with no message history at all — the app still works.
+ */
 function save(){
   const payload = { cfg:S.cfg, theme:S.theme, domain:S.domain, draft:S.draft, messages:S.messages };
   try {
@@ -113,6 +145,11 @@ function save(){
   }
 }
 
+/**
+ * Restore state from localStorage, re-validating every field —
+ * * stored JSON can be stale, hand-edited, or written by an older shape.
+ * * Side effect: mutates S; flags an interrupted reply as an error.
+ */
 function load(){
   let d = null;
   try { d = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); } catch(e) { d = null; }
@@ -145,6 +182,12 @@ function load(){
  * ------------------------------------------------------------------ */
 // Accepts a bare host, host + /vN, or a full /chat/completions URL and
 // normalizes to the OpenAI chat-completions endpoint.
+/**
+ * Normalize a user-pasted base URL into a .../chat/completions endpoint.
+ * * Accepts bare host, /v1 base, or full path; returns '' for empty input.
+ * * @param {string} raw - configured baseUrl
+ * * @returns {string} absolute completions URL
+ */
 function resolveEndpoint(raw){
   let u = String(raw || '').trim().replace(/\s+/g, '');
   if(!u) return '';
@@ -153,7 +196,16 @@ function resolveEndpoint(raw){
   if(/\/v\d+[a-z0-9]*$/i.test(u)) return u + '/chat/completions';
   return u + '/v1/chat/completions';
 }
+/**
+ * Derive the .../models listing URL from the configured chat endpoint.
+ * * @returns {string} models endpoint URL ('' base becomes '/v1/models'-ish)
+ */
 function modelsEndpoint(){ return resolveEndpoint(S.cfg.baseUrl).replace(/\/chat\/completions$/i, '') + '/models'; }
+/**
+ * Build request headers: JSON content type plus Bearer auth when a key is set.
+ * * @param {object} cfg - settings record
+ * * @returns {object} headers map
+ */
 function authHeaders(cfg){
   const h = { 'Content-Type':'application/json' };
   if(cfg.apiKey && cfg.apiKey.trim()) h.Authorization = 'Bearer ' + cfg.apiKey.trim();
@@ -161,6 +213,13 @@ function authHeaders(cfg){
 }
 // TypeError from fetch almost always means DNS/CORS/offline — surface a
 // friendlier message than the raw "Failed to fetch".
+/**
+ * Map an error to a user-facing message.
+ * * AbortError means the user stopped the reply; TypeError from fetch
+ * * almost always means DNS/CORS/offline — both get friendly text.
+ * * @param {*} err
+ * * @returns {string} localized message
+ */
 function describeFetchError(err){
   if(err && err.name === 'AbortError') return t('error.stopped');
   if(err && err.status) return err.message;
@@ -170,6 +229,15 @@ function describeFetchError(err){
   return (err && err.message) || t('error.generic');
 }
 
+/**
+ * POST a chat completion to the configured endpoint, streaming by default.
+ * * Some gateways ignore stream:true and answer plain JSON — the
+ * * content-type decides which response shape is read.
+ * * @param {Array} messages - OpenAI-style message list (text or multimodal parts)
+ * * @param {object} [opts] - {cfg, maxTokens, stream, signal, onDelta}
+ * * @returns {Promise<string>} full assistant message content
+ * * @throws {Error} localized errors for no endpoint, HTTP failure, bad JSON, empty reply
+ */
 async function chat(messages, opts){
   opts = opts || {};
   const cfg = opts.cfg || S.cfg;
@@ -267,6 +335,12 @@ async function chat(messages, opts){
 /* ------------------------------------------------------------------ *
  * Prompting
  * ------------------------------------------------------------------ */
+/**
+ * Build the system prompt for the repair assistant: identity (always
+ * * "Fixie"), current domain + safety rules, answer format (cause first,
+ * * numbered checks, hidden FOLLOW-UPS block), and honesty rules.
+ * * @returns {string} multi-line system prompt
+ */
 function systemPrompt(){
   const d = domain();
   return [
@@ -297,6 +371,14 @@ function systemPrompt(){
   ].join('\n');
 }
 
+/**
+ * Assemble the full message list for the API from stored history.
+ * * Re-attaches hidden FOLLOW-UPS blocks to past assistant replies,
+ * * converts photo messages to OpenAI vision parts (capped at 3 images),
+ * * and says the photo was dropped when vision is off so the model
+ * * does not hallucinate what it "saw".
+ * * @returns {Array} OpenAI-style messages
+ */
 function buildApiMessages(){
   const out = [{ role:'system', content: systemPrompt() }];
   S.messages.forEach(m => {
@@ -334,6 +416,14 @@ function buildApiMessages(){
 // questions appended after a "FOLLOW-UPS:" marker. Returns
 // { text, followUps } — followUps is empty when the marker is absent or
 // nothing parses, so callers can simply hide the suggestion chips.
+/**
+ * Split a raw model reply into the visible answer and the follow-up
+ * * suggestion chips appended after a "FOLLOW-UPS:" marker.
+ * * Tolerates packed numbering and unnumbered lines; returns empty
+ * * followUps when the marker is absent so callers hide the chips.
+ * * @param {string} raw - raw model output
+ * * @returns {{text:string, followUps:string[]}}
+ */
 function parseReply(raw){
   const src = String(raw || '');
   const head = /(?:^|\n)[ \t>*#*_~\-]*(?:suggested[ \t]+)?follow[- ]?ups?\b[^\n:]{0,25}:/i.exec(src);
@@ -370,6 +460,10 @@ function parseReply(raw){
 // so the chips are fetched in a separate, tiny request. They are written in
 // the user's own voice — things they would tap and send next, never questions
 // the assistant is putting back to them.
+/**
+ * Compact transcript of the last few turns for the chip-generation call.
+ * * @returns {string} 'USER:'/'FIXIE:' prefixed lines, whitespace-collapsed
+ */
 function chipTranscript(){
   return S.messages
     .filter(m => m.text)
@@ -378,6 +472,12 @@ function chipTranscript(){
     .join('\n');
 }
 
+/**
+ * Build the system+user messages for the follow-up chip request.
+ * * Chips are the user's own likely next messages (first person), never
+ * * questions the assistant asks back — the prompt enforces that.
+ * * @returns {Array} OpenAI-style messages
+ */
 function chipMessages(){
   return [
     { role:'system', content:[
@@ -394,6 +494,12 @@ function chipMessages(){
   ];
 }
 
+/**
+ * Ask the model for three follow-up suggestion chips.
+ * * Parses a JSON array first, falls back to plain list lines when the
+ * * model wraps the answer in prose or fences.
+ * * @returns {Promise<string[]>} up to 3 cleaned chip strings
+ */
 async function suggestFollowUps(){
   const raw = String(await chat(chipMessages(), { stream:false, maxTokens:220 }) || '').trim();
   let list = [];
@@ -416,6 +522,12 @@ async function suggestFollowUps(){
 }
 
 let chipSeq = 0;
+/**
+ * Fetch chips separately and attach them to the last assistant reply.
+ * * A sequence counter plus a last-message check prevents a stale
+ * * response from overwriting a newer reply or a busy turn.
+ * * @param {object} reply - assistant message record in S.messages
+ */
 async function fillFollowUps(reply){
   const seq = ++chipSeq;
   try {
@@ -432,6 +544,12 @@ async function fillFollowUps(reply){
 /* ------------------------------------------------------------------ *
  * Photos
  * ------------------------------------------------------------------ */
+/**
+ * Load an image source into an HTMLImageElement.
+ * * @param {string} src - object URL or data URL
+ * * @returns {Promise<HTMLImageElement>} resolves on load
+ * * @throws {Error} localized 'badImage' when the source cannot be read
+ */
 function loadImage(src){
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -444,6 +562,14 @@ function loadImage(src){
 // Downscale to <=1100px and re-encode as JPEG q0.82 data URL — keeps
 // localStorage quota and request payloads manageable. White fill keeps
 // transparent PNGs from turning black under JPEG.
+/**
+ * Downscale an image file to a <=1100px JPEG q0.82 data URL.
+ * * Keeps localStorage quota and request payloads manageable; white fill
+ * * keeps transparent PNGs from turning black under JPEG.
+ * * @param {File} file - image file
+ * * @returns {Promise<string>} data:image/jpeg URL
+ * * @throws {Error} localized errors for unreadable input
+ */
 async function fileToDataUrl(file){
   const obj = URL.createObjectURL(file);
   try {
@@ -471,6 +597,11 @@ async function fileToDataUrl(file){
 let attachTarget = 'setup';
 let toastTimer = 0;
 
+/**
+ * Show a transient toast notification, replacing any current one.
+ * * Auto-removes after ~3.2s. Side effect: mutates document.body.
+ * * @param {string} msg - text to display
+ */
 function toast(msg){
   const old = $('.toast');
   if(old) old.remove();
@@ -483,11 +614,23 @@ function toast(msg){
   toastTimer = setTimeout(() => el.remove(), 3200);
 }
 
+/**
+ * Build the thumbnail markup for a photo, with zoom and remove buttons.
+ * * @param {string} url - image data URL
+ * * @param {string} scope - 'setup' | 'pending' buffer the photo lives in
+ * * @param {number} i - index inside that buffer
+ * * @param {string} alt - localized alt text
+ * * @returns {string} HTML
+ */
 function thumbHtml(url, scope, i, alt){
   return '<span class="thumb"><img src="' + url + '" alt="' + alt + '" data-zoom="' + url + '">' +
     '<button class="thumbX" type="button" data-remove="' + scope + '" data-i="' + i + '" aria-label="' + t('photo.remove') + '">✕</button></span>';
 }
 
+/**
+ * Re-render the setup and pending photo thumbnail strips from state.
+ * * Side effect: rewrites #setupThumbs / #pendingStrip innerHTML.
+ */
 function renderPhotos(){
   const setupBox = $('#setupThumbs');
   setupBox.hidden = !S.setupImages.length;
@@ -500,6 +643,12 @@ function renderPhotos(){
   updateSend();
 }
 
+/**
+ * Resize and append picked image files to the active buffer.
+ * * Non-image files are ignored; extras beyond MAX_IMAGES are dropped
+ * * with a toast. Side effects: mutates S.setupImages or S.pending.
+ * * @param {FileList|File[]} files - picked files
+ */
 async function addFiles(files){
   const list = Array.from(files || []).filter(f => f && f.type && f.type.indexOf('image/') === 0);
   if(!list.length) return;
@@ -514,10 +663,17 @@ async function addFiles(files){
   renderPhotos();
 }
 
+/**
+ * Show the full-size photo overlay.
+ * * @param {string} url - image data URL
+ */
 function openLightbox(url){
   $('#lightboxImg').src = url;
   $('#lightbox').hidden = false;
 }
+/**
+ * Hide the photo overlay and release the image src.
+ */
 function closeLightbox(){
   $('#lightbox').hidden = true;
   $('#lightboxImg').removeAttribute('src');
@@ -526,6 +682,11 @@ function closeLightbox(){
 /* ------------------------------------------------------------------ *
  * Markdown-lite (assistant replies)
  * ------------------------------------------------------------------ */
+/**
+ * Escape text then apply inline markdown: `code`, **bold**, *italic*.
+ * * @param {string} s - raw text
+ * * @returns {string} safe HTML fragment
+ */
 function inlineMd(s){
   return esc(s)
     .replace(/`([^`]+)`/g, '<code>$1</code>')
@@ -533,6 +694,12 @@ function inlineMd(s){
     .replace(/(^|[\s(])\*([^*\n]+)\*/g, '$1<em>$2</em>');
 }
 
+/**
+ * Convert a markdown-lite reply to HTML: headings, bullet/numbered
+ * * lists and paragraphs separated by blank lines.
+ * * @param {string} text - raw reply text
+ * * @returns {string} HTML for innerHTML
+ */
 function mdToHtml(text){
   const src = String(text || '').replace(/\r/g, '').trim();
   if(!src) return '';
@@ -558,6 +725,11 @@ function mdToHtml(text){
 const avatarSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.4 7.1a3.1 3.1 0 0 0-4.1 4.1l-5 5a1.5 1.5 0 0 0 2.1 2.1l5-5a3.1 3.1 0 0 0 4.1-4.1l-2 2-1.9-1.9z"/><path d="M19 3.2l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z" fill="currentColor" stroke="none"/></svg>';
 const thinkingHtml = '<div class="thinking" role="status"><span>' + t('thinking') + '</span><i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i></div>';
 
+/**
+ * Render the domain picker grid from DOMAINS and sync the placeholder
+ * * and domain label with the current selection.
+ * * Side effect: rewrites #domainGrid innerHTML.
+ */
 function renderDomains(){
   $('#domainGrid').innerHTML = DOMAINS.map(d => (
     '<button type="button" class="domain" role="radio" aria-checked="' + (d.id === S.domain) + '" data-domain="' + d.id + '">' +
@@ -570,8 +742,17 @@ function renderDomains(){
   $('#qInput').placeholder = t('domain.' + domain().id + '.sample');
 }
 
+/**
+ * Whether an endpoint and model are both configured.
+ * * @returns {boolean}
+ */
 function aiReady(){ return !!(S.cfg.baseUrl && S.cfg.model); }
 
+/**
+ * Sync header/settings affordances with the configured state:
+ * * status pill, settings buttons, connect button, ask button.
+ * * Side effect: mutates several DOM nodes.
+ */
 function renderHeader(){
   const configured = aiReady();
   $('#statusPill').hidden = !configured;
@@ -586,6 +767,11 @@ function renderHeader(){
   $('#askBtn').disabled = !configured;
 }
 
+/**
+ * Render the setup screen: domain grid, draft text, photo thumbs and
+ * * the resume card when a saved conversation exists.
+ * * Side effect: mutates DOM.
+ */
 function renderSetup(){
   renderDomains();
   $('#qInput').value = S.draft;
@@ -601,6 +787,11 @@ function renderSetup(){
 }
 
 // Short timestamp for a message: time only for today, date + time older.
+/**
+ * Format a message timestamp: time only for today, 'Mon d · time' older.
+ * * @param {number} ts - epoch ms
+ * * @returns {string} display stamp ('' when falsy)
+ */
 function fmtStamp(ts){
   if(!ts) return '';
   const d = new Date(ts);
@@ -609,6 +800,14 @@ function fmtStamp(ts){
   return d.toLocaleDateString(undefined, { month:'short', day:'numeric' }) + ' · ' + time;
 }
 
+/**
+ * Build the HTML for one chat message bubble.
+ * * User messages show text + photo thumbs; assistant messages render
+ * * markdown, or the thinking indicator while streaming an empty reply.
+ * * @param {object} m - message record from S.messages
+ * * @param {boolean} isLast - whether this is the final message
+ * * @returns {string} HTML
+ */
 function msgHtml(m, isLast){
   const stamp = m.ts ? '<div class="msgTime">' + fmtStamp(m.ts) + '</div>' : '';
   if(m.role === 'user'){
@@ -630,6 +829,10 @@ function msgHtml(m, isLast){
     '<div class="bubble md">' + body + '</div>' + stamp + '</div></div>';
 }
 
+/**
+ * Re-render the whole chat thread, follow-up chips and error banner.
+ * * Side effect: rewrites #thread / #followUps innerHTML.
+ */
 function renderThread(){
   const thread = $('#thread');
   const lastIndex = S.messages.length - 1;
@@ -658,6 +861,11 @@ function renderThread(){
 // Streaming re-render: only touch the last bubble, and only auto-scroll
 // when the user is already near the bottom (don't yank them down).
 let paintRaf = 0;
+/**
+ * Coalesce streaming updates into one rAF repaint of the last bubble.
+ * * Only repaints while busy, and only auto-scrolls when the user is
+ * * already near the bottom so streaming never yanks the scroll.
+ */
 function schedulePaint(){
   if(paintRaf) return;
   paintRaf = requestAnimationFrame(() => {
@@ -672,21 +880,37 @@ function schedulePaint(){
   });
 }
 
+/**
+ * Whether the chat thread is scrolled within 180px of the bottom.
+ * * @returns {boolean}
+ */
 function isNearBottom(){
   const t = $('#thread');
   return t.scrollHeight - t.scrollTop - t.clientHeight < 180;
 }
+/**
+ * Scroll the thread to the bottom, or only when already near it.
+ * * @param {boolean} force - scroll unconditionally
+ */
 function scrollBottom(force){
   const t = $('#thread');
   if(force || isNearBottom()) t.scrollTop = t.scrollHeight;
 }
 
+/**
+ * Auto-size a textarea up to ~138px then scroll.
+ * * @param {HTMLTextAreaElement} el
+ */
 function grow(el){
   if(!el) return;
   el.style.height = 'auto';
   el.style.height = Math.min(el.scrollHeight, 138) + 'px';
 }
 
+/**
+ * Refresh composer/attach button disabled states from current input,
+ * * pending photos and busy/ready flags. Side effect: mutates DOM.
+ */
 function updateSend(){
   const input = $('#chatInput');
   const has = input.value.trim().length > 0 || S.pending.length > 0;
@@ -701,6 +925,10 @@ function updateSend(){
   grow(input);
 }
 
+/**
+ * Switch between the setup and chat views, re-rendering the target.
+ * * @param {string} which - 'setup' | 'chat'
+ */
 function showView(which){
   const isChat = which === 'chat';
   $('#setupView').hidden = isChat;
@@ -719,6 +947,12 @@ function showView(which){
  * Confirm dialog — promise-based replacement for window.confirm()
  * ------------------------------------------------------------------ */
 let confirmResolve = null;
+/**
+ * Show the in-page confirm sheet as a promise (replaces window.confirm).
+ * * Resolves false for a still-open previous dialog when a new one opens.
+ * * @param {object} [opts] - {title, message, ok}
+ * * @returns {Promise<boolean>} true on confirm
+ */
 function confirmDialog(opts){
   opts = opts || {};
   return new Promise(resolve => {
@@ -731,6 +965,10 @@ function confirmDialog(opts){
     $('#confirmOk').focus();
   });
 }
+/**
+ * Close the confirm sheet and settle its promise.
+ * * @param {boolean} result - value the pending promise resolves with
+ */
 function closeConfirm(result){
   if($('#confirmSheet').hidden) return;
   $('#confirmSheet').hidden = true;
@@ -742,6 +980,14 @@ function closeConfirm(result){
 /* ------------------------------------------------------------------ *
  * Conversation
  * ------------------------------------------------------------------ */
+/**
+ * Append a user message and run one assistant turn.
+ * * Guards: ignores while busy, requires endpoint+model (opens settings
+ * * otherwise), and needs text or at least one photo. Side effect:
+ * * mutates S.messages and switches to the chat view.
+ * * @param {string} text - user text
+ * * @param {string[]} [images] - photo data URLs
+ */
 async function sendMessage(text, images){
   const clean = String(text || '').trim();
   const imgs = (images || []).slice(0, MAX_IMAGES);
@@ -759,6 +1005,13 @@ async function sendMessage(text, images){
   await runTurn();
 }
 
+/**
+ * Send the current user message to the model and stream the reply.
+ * * Creates an AbortController in S.abort for the stop button; on abort
+ * * keeps partial text and drops the empty placeholder reply. Finally,
+ * * splits off the hidden FOLLOW-UPS block and fetches chips separately
+ * * when the model omitted them.
+ */
 async function runTurn(){
   if(S.busy) return;
   const last = S.messages[S.messages.length - 1];
@@ -816,6 +1069,10 @@ async function runTurn(){
   }
 }
 
+/**
+ * Handle the setup form: validate input and endpoint, confirm before
+ * * discarding an existing conversation, then send the first message.
+ */
 async function startAsk(){
   const text = $('#qInput').value.trim();
   const imgs = S.setupImages.slice();
@@ -845,6 +1102,10 @@ async function startAsk(){
   sendMessage(text || t('msg.photoOnly'), imgs);
 }
 
+/**
+ * Re-run the last user turn after an error or empty reply.
+ * * Pops a trailing empty assistant message first.
+ */
 function retry(){
   if(S.busy) return;
   const last = S.messages[S.messages.length - 1];
@@ -854,6 +1115,10 @@ function retry(){
   runTurn();
 }
 
+/**
+ * Abort any in-flight reply, confirm, then clear all conversation state
+ * * and return to the setup view.
+ */
 async function newConversation(){
   if(S.busy && S.abort) S.abort.abort();
   if(S.messages.length && !(await confirmDialog({
@@ -875,6 +1140,10 @@ async function newConversation(){
 /* ------------------------------------------------------------------ *
  * Settings
  * ------------------------------------------------------------------ */
+/**
+ * Apply S.theme to <html data-theme>, the theme-color meta and the
+ * * theme button label. Side effect: mutates DOM.
+ */
 function applyTheme(){
   const dark = S.theme === 'dark';
   document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
@@ -888,6 +1157,10 @@ function applyTheme(){
   }
 }
 
+/**
+ * Populate the settings form from S.cfg and open the settings sheet.
+ * * Side effect: mutates DOM.
+ */
 function openSettings(){
   $('#cfgUrl').value = S.cfg.baseUrl || '';
   $('#cfgKey').value = S.cfg.apiKey || '';
@@ -906,16 +1179,28 @@ function openSettings(){
   setTimeout(() => $('#cfgUrl').focus(), 60);
 }
 
+/**
+ * Hide the settings sheet and clear its open flag.
+ */
 function closeSettings(){
   $('#settingsSheet').hidden = true;
   delete $('#settingsForm').dataset.open;
 }
 
+/**
+ * Show the resolved chat-completions URL under the base URL input.
+ * * Side effect: mutates #cfgResolved text.
+ */
 function updateResolved(){
   const raw = $('#cfgUrl').value.trim();
   $('#cfgResolved').textContent = raw ? resolveEndpoint(raw) : '—';
 }
 
+/**
+ * Read and normalize the settings form into a cfg object.
+ * * Bare hostnames get https:// prepended so users can paste "host/v1".
+ * * @returns {object} {baseUrl, apiKey, model, temperature, vision}
+ */
 function readSettingsForm(){
   let url = $('#cfgUrl').value.trim();
   // Bare hostnames get https:// so users can paste "host/v1" directly.
@@ -929,12 +1214,21 @@ function readSettingsForm(){
   };
 }
 
+/**
+ * Show a test-connection result line.
+ * * @param {string} msg - message text
+ * * @param {string} [kind] - 'ok' | 'bad' for styling
+ */
 function setTest(msg, kind){
   const el = $('#testResult');
   el.textContent = msg;
   el.className = 'testResult' + (kind ? ' ' + kind : '');
 }
 
+/**
+ * Send a one-word probe message with the form's cfg to verify the
+ * * endpoint, model and key actually work. Side effect: sets #testResult.
+ */
 async function testConnection(){
   const cfg = readSettingsForm();
   if(!cfg.baseUrl || !cfg.model){ setTest(t('test.needUrlModel'), 'bad'); return; }
@@ -947,6 +1241,10 @@ async function testConnection(){
   }
 }
 
+/**
+ * Query the endpoint's /models list and render clickable model-id chips.
+ * * Side effects: fills #modelChips and sets #testResult.
+ */
 async function fetchModels(){
   const cfg = readSettingsForm();
   if(!cfg.baseUrl){ setTest(t('test.needUrl'), 'bad'); return; }
@@ -976,6 +1274,10 @@ async function fetchModels(){
 /* ------------------------------------------------------------------ *
  * Wiring
  * ------------------------------------------------------------------ */
+/**
+ * Attach all DOM event listeners (setup, photos, chat, settings,
+ * * confirm, keyboard). Called once at boot; handlers mutate S and DOM.
+ */
 function wire(){
   /* setup */
   $('#domainGrid').addEventListener('click', (e) => {
@@ -1162,14 +1464,21 @@ if(S.messages.length){
     const langFull = langBtn.querySelector('.lang-full');
     const langCode = langBtn.querySelector('.lang-code');
     const curFile = location.pathname.split('/').pop() || 'index.html';
-    const markLang = () => {
+    /**
+ * Sync the language dropdown button label and aria-selected state with
+ * * the current page's HTML file.
+ */
+const markLang = () => {
       langItems.forEach(li => {
         const on = li.dataset.value === curFile;
         li.setAttribute('aria-selected', on ? 'true' : 'false');
         if (on) { langFull.textContent = li.dataset.full; langCode.textContent = li.dataset.code; }
       });
     };
-    const closeLang = () => { langMenu.hidden = true; langBtn.setAttribute('aria-expanded', 'false'); };
+    /**
+ * Close the language dropdown menu.
+ */
+const closeLang = () => { langMenu.hidden = true; langBtn.setAttribute('aria-expanded', 'false'); };
     markLang();
     langBtn.addEventListener('click', e => {
       e.stopPropagation();
@@ -1185,7 +1494,11 @@ if(S.messages.length){
   /* ---------- Share ---------- */
   // navigator.share where available (mobile share sheet); otherwise copy
   // the URL and confirm with a toast.
-  async function sharePage(){
+  /**
+ * Share the current page via navigator.share, falling back to copying
+ * * the URL to the clipboard with a toast confirmation.
+ */
+async function sharePage(){
     const data = { title: document.title, url: location.href };
     try {
       if (navigator.share) { await navigator.share(data); }
@@ -1206,7 +1519,10 @@ if(S.messages.length){
   const contactStatus = document.getElementById('contactStatus');
   const cfSend = document.getElementById('cfSend');
 
-  function closeContact(){ if (contactSheet) contactSheet.hidden = true; }
+  /**
+ * Hide the contact dialog.
+ */
+function closeContact(){ if (contactSheet) contactSheet.hidden = true; }
   document.querySelectorAll('[data-contact-open]').forEach(btn => btn.addEventListener('click', () => {
     if (!contactSheet) return;
     contactStatus.hidden = true; contactStatus.textContent = '';
@@ -1220,7 +1536,12 @@ if(S.messages.length){
   if (contactForm) contactForm.addEventListener('submit', async ev => {
     ev.preventDefault();
     if (cfSend.disabled) return;
-    const status = (msg, ok) => {
+    /**
+ * Show a contact-form status line, styled ok or err.
+ * * @param {string} msg - status text (localized)
+ * * @param {boolean} ok - success styling when true
+ */
+const status = (msg, ok) => {
       contactStatus.hidden = false;
       contactStatus.textContent = msg;
       contactStatus.className = 'cStatus ' + (ok ? 'ok' : 'err');

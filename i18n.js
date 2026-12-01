@@ -1927,7 +1927,14 @@ const STR = {
 
 const dict = STR[LANG] || STR.en;
 
-// Translate a key, substituting {name}-style placeholders from `vars`.
+/**
+ * Translate a dictionary key for the page's language.
+ * * Falls back to English when the key is missing, then to the key
+ * * itself. Substitutes {name}-style placeholders from `vars`.
+ * * @param {string} key - dictionary key (e.g. 'btn.send')
+ * * @param {object} [vars] - optional {name} placeholder substitutions
+ * * @returns {string} translated string
+ */
 export function t(key, vars) {
   let s = dict[key] !== undefined ? dict[key] : STR.en[key];
   if (s === undefined) s = key;
@@ -1937,9 +1944,15 @@ export function t(key, vars) {
   return s;
 }
 
-// Walk the DOM once and translate every element carrying a data-i18n*
-// attribute. Safe to call on DOMContentLoaded or at module evaluation —
-// module scripts run after the document is parsed.
+/**
+ * Walk the DOM once and translate every element carrying a data-i18n*
+ * attribute. Safe to call at module evaluation — module scripts run
+ * * after the document is parsed.
+ * * Handles three attribute forms:
+ * *   data-i18n      → textContent (plain text only)
+ * *   data-i18n-html → innerHTML (values may contain markup)
+ * *   data-i18n-attr → "attr:key;attr:key" pairs set via setAttribute
+ */
 export function applyStaticI18n() {
   document.querySelectorAll('[data-i18n]').forEach(el => {
     el.textContent = t(el.getAttribute('data-i18n'));
